@@ -42,3 +42,19 @@
     @apply bg-background text-foreground font-sans;
   }
 }
+
+@layer utilities {
+  .glass-panel {
+    @apply bg-card/60 backdrop-blur-md border border-white/5;
+  }
+  .glass-card {
+    @apply bg-card/40 backdrop-blur-sm border border-white/5 hover:border-accent/30 transition-all duration-300;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+}

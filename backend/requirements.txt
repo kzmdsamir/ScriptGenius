@@ -1,7 +1,18 @@
 fastapi==0.115.6
 uvicorn==0.34.0
 pydantic==2.10.5
+pydantic-settings==2.7.1
 python-dotenv==1.0.1
 httpx==0.28.1
 numpy==1.26.4
 psycopg2-binary==2.9.10
+
+# YouTube ingestion
+yt-dlp>=2024.1.0
+youtube-transcript-api>=0.6.2
+
+# Whisper STT fallback (torch is optional — auto-installed by openai-whisper if needed)
+openai-whisper>=20231117
+
+# Rate limiting
+slowapi==0.1.9

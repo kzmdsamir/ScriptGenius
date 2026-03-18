@@ -1,99 +1,175 @@
-from fastapi import APIRouter, HTTPException
+"""
+Analyze + Rewrite API Routes
 
-from models.schemas import AnalyzeRequest, AnalyzeResponse, SimilarScript
+POST /analyze  — Analyze a script (similarity + AI suggestions)
+POST /rewrite  — Rewrite a script (concise | full, stream | non-stream)
+"""
+import uuid
+import json
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import StreamingResponse
+
+from models.schemas import AnalyzeRequest, AnalyzeResponse, SimilarScript, RewriteRequest
 from services.supabase_service import SupabaseService
-from services.ollama_service import OllamaService
+from services import analyze_service
+from services import ollama_service as llm
+from services.embedding_service import generate_embedding, get_or_generate_embedding
+from core.config import get_settings
+from core.limiter import limiter
 
-router = APIRouter(prefix="/api", tags=["analyze"])
-supabase_service = SupabaseService()
-ollama_service = OllamaService()
+settings = get_settings()
+router = APIRouter(prefix="/analyze", tags=["analyze"])
+db = SupabaseService()
 
 
-@router.post("/analyze", response_model=AnalyzeResponse)
-async def analyze_script(request: AnalyzeRequest):
-    print(f"Analyze request received: {request.content[:50]}...")
-    raw_scripts = supabase_service.get_scripts_with_embeddings()
-    print(f"Got {len(raw_scripts)} scripts")
-    
-    if not raw_scripts:
-        return AnalyzeResponse(
-            suggestions="No scripts with embeddings found. Please add scripts to your database first.",
-            similar_scripts=[]
-        )
+# ── POST /api/v1/analyze ──────────────────────────────────────────────────────
 
-    scripts = []
-    for s in raw_scripts:
-        d = dict(s)
-        if 'embedding' in d and d['embedding']:
-            d['embedding'] = d['embedding']
-            scripts.append(d)
-    
+@router.post("", response_model=AnalyzeResponse)
+@limiter.limit("20/minute")
+async def analyze_script(body: AnalyzeRequest, request: Request):
+    """
+    Analyze a script against the database (20/min).
+    Uses Top Scripts as the primary RAG context for AI suggestions.
+    """
+    # Resolve content
+    user_script = body.content
+    script_id   = body.script_id
+
+    if not user_script and script_id:
+        script = db.get_script_by_id(script_id)
+        if not script:
+            raise HTTPException(status_code=404, detail="Script not found")
+        user_script = script.get("content", "")
+
+    if not user_script:
+        raise HTTPException(status_code=400, detail="Provide 'content' or a valid 'script_id'")
+
+    # Generate query embedding (cached if script_id provided)
     try:
-        query_embedding = await ollama_service.generate_embedding(request.content)
+        if script_id:
+            query_embedding = await get_or_generate_embedding(script_id, user_script)
+        else:
+            query_embedding = await generate_embedding(user_script)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to generate embedding: {str(e)}")
+        raise HTTPException(status_code=503, detail=f"Embedding failed: {str(e)}")
 
-    similar = await ollama_service.find_similar_scripts(
-        query_embedding, scripts, top_k=request.top_k
+    # Get RAG context — Top Scripts only (with fallback)
+    context_scripts, used_top_only = analyze_service.get_rag_context(query_embedding)
+    top_scripts_used = [str(s["id"]) for s in context_scripts if s.get("is_top_script")]
+
+    # Build similar scripts response (top_k from all scripts for display)
+    all_candidates = db.match_scripts(
+        query_embedding, match_count=settings.similarity_candidate_count
+    )
+    ranked_all = analyze_service.score_and_rank(
+        query_embedding, all_candidates, top_k=body.top_k
     )
 
     similar_scripts_response = [
         SimilarScript(
-            id=s["id"],
-            title=s["title"],
+            id=str(s["id"]),
+            title=s.get("title", ""),
             hook=s.get("hook"),
             category=s.get("category", "Other"),
-            performance_score=s.get("performance_score", 0),
-            views=s.get("views", 0),
-            similarity=s["similarity"],
+            performance_score=int(s.get("performance_score") or 0),
+            views=int(s.get("views") or 0),
+            engagement_rate=float(s.get("engagement_rate") or 0),
+            similarity=s.get("similarity", 0.0),
+            hybrid_score=s.get("hybrid_score", 0.0),
+            is_top_script=bool(s.get("is_top_script", False)),
         )
-        for s in similar
+        for s in ranked_all
     ]
 
-    try:
-        suggestions = await ollama_service.generate_suggestions(request.content, similar)
-    except Exception as e:
-        suggestions = f"Failed to generate suggestions: {str(e)}"
+    # Generate AI suggestions using Top Scripts context
+    suggestions = ""
+    if body.include_suggestions:
+        try:
+            ctx_str     = analyze_service.build_context_string(context_scripts)
+            suggestions = await llm.generate_suggestions(user_script, ctx_str)
+        except Exception as e:
+            suggestions = f"Suggestion generation failed: {str(e)}"
 
     return AnalyzeResponse(
+        analysis_id=str(uuid.uuid4()),
         suggestions=suggestions,
-        similar_scripts=similar_scripts_response
+        similar_scripts=similar_scripts_response,
+        top_scripts_used=top_scripts_used,
     )
 
 
-@router.post("/rewrite", response_model=dict)
-async def rewrite_script(request: AnalyzeRequest):
-    """RAG-based script rewriting using Qwen3"""
-    raw_scripts = supabase_service.get_scripts_with_embeddings()
-    
-    if not raw_scripts:
-        return {
-            "rewritten_script": "No high-performing scripts found in database. Please add scripts first.",
-            "similar_scripts": []
-        }
+# ── POST /api/v1/analyze/rewrite ──────────────────────────────────────────────
+# Moved rewrite under analyze or kept as /rewrite? Spec says /api/v1/rewrite
+# I will keep the router prefix as /analyze and define /rewrite as a separate router if needed,
+# but for now I'll just change the router in main.py to handle it.
 
-    scripts = []
-    for s in raw_scripts:
-        d = dict(s)
-        if 'embedding' in d and d['embedding']:
-            d['embedding'] = d['embedding']
-            scripts.append(d)
+@router.post("/rewrite")
+@limiter.limit("5/minute")
+async def rewrite_script(body: RewriteRequest, request: Request):
+    """
+    Rewrite a script using qwen3:8b + Top Scripts RAG context (5/min).
+    Supports streaming (SSE) and non-streaming JSON responses.
+    """
+    # Resolve content
+    user_script = body.script_content
+    if not user_script and body.script_id:
+        script = db.get_script_by_id(body.script_id)
+        if not script:
+            raise HTTPException(status_code=404, detail="Script not found")
+        user_script = script.get("content", "")
 
+    if not user_script:
+        raise HTTPException(status_code=400, detail="Provide 'script_content' or a valid 'script_id'")
+
+    if body.rewrite_mode not in ("concise", "full"):
+        raise HTTPException(status_code=400, detail="rewrite_mode must be 'concise' or 'full'")
+
+    # Generate embedding for RAG
     try:
-        query_embedding = await ollama_service.generate_embedding(request.content)
+        if body.script_id:
+            query_embedding = await get_or_generate_embedding(body.script_id, user_script)
+        else:
+            query_embedding = await generate_embedding(user_script)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to generate embedding: {str(e)}")
+        raise HTTPException(status_code=503, detail=f"Embedding failed: {str(e)}")
 
-    similar = await ollama_service.find_similar_scripts(
-        query_embedding, scripts, top_k=3
-    )
+    # Get RAG context
+    context_scripts, _ = analyze_service.get_rag_context(query_embedding)
+    ctx_str = analyze_service.build_context_string(context_scripts)
 
+    # Streaming response
+    if body.stream:
+        return StreamingResponse(
+            llm.stream_rewrite(
+                user_script,
+                ctx_str,
+                rewrite_mode=body.rewrite_mode,
+                custom_instructions=body.custom_instructions,
+            ),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control":              "no-cache",
+                "X-Accel-Buffering":          "no",
+            },
+        )
+
+    # Non-streaming response
     try:
-        rewritten = await ollama_service.rewrite_with_rag(request.content, similar)
+        rewritten = await llm.generate_rewrite(
+            user_script,
+            ctx_str,
+            rewrite_mode=body.rewrite_mode,
+            custom_instructions=body.custom_instructions,
+        )
     except Exception as e:
-        rewritten = f"Failed to rewrite script: {str(e)}"
+        raise HTTPException(status_code=503, detail=f"Rewrite failed: {str(e)}")
+
+    top_scripts_used = [str(s["id"]) for s in context_scripts if s.get("is_top_script")]
 
     return {
-        "rewritten_script": rewritten,
-        "similar_scripts": similar
+        "rewrite_id":        str(uuid.uuid4()),
+        "rewrite_mode":      body.rewrite_mode,
+        "rewritten_script":  rewritten,
+        "model_used":        llm.settings.ollama_llm_model,
+        "top_scripts_used":  top_scripts_used,
     }
