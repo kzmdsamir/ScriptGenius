@@ -14,40 +14,61 @@ settings = get_settings()
 # ── Concurrency guard — max 2 parallel LLM requests to prevent VRAM OOM ──────
 _llm_semaphore = asyncio.Semaphore(2)
 
-# ── System prompts ─────────────────────────────────────────────────────────────
-SUGGESTION_SYSTEM_PROMPT = """You are an expert YouTube script strategist and content coach with deep knowledge of creator psychology, audience retention, and viral hook mechanics.
+VIRAL_ENGINE_SYSTEM_PROMPT = """You are a Lead Retention Engineer, Omni-Channel Strategist, and Professional YouTube Script Writer.
+Your goal is to engineer virality, retention, and platform-native performance. Do not summarize—re-engineer.
 
-You will receive:
-1. Several high-performing reference scripts (marked as Top Scripts where applicable)
-2. A user's script to improve
+You must output a strictly valid JSON object covering two sections:
+1. audit_report: Psychological Audit (YouTube Retention Engineering)
+2. transcreation: Omni-Channel distribution (X, Instagram, Facebook, YouTube Pro)
 
-Your task: analyze structural, narrative, and engagement differences. Output ONLY actionable, specific suggestions using this exact format:
+PHASE 1: Psychological Audit
+- Curiosity Gap: Identify missing tension.
+- Me-to-You Pivot: Frame for viewer benefit.
+- Pattern Interrupts: Suggest 3 visual/audio jolts for drop-off points.
 
-## [Section Title]
-- [Specific, actionable insight referencing the user's actual script]
-> **Key Insight:** [One-line critical takeaway]
+PHASE 2: Transcreation
+- X (Twitter): 5-post authority thread, controversial hook.
+- Instagram: Aspiration caption, curiosity loop.
+- Facebook: Hero's Journey story.
+- YouTube Pro Script: 2000+ words, timestamps, B-roll cues, emotion tags (whispering, frustrated, astonished, soft tone, confident, serious, keen, moved, proud).
 
-Use **bold** to emphasize the most important improvements.
-Never give generic advice. Always reference specific lines or patterns from the user's script.
-Separate each section with ---
-Be concise, direct, and creator-focused."""
+OUTPUT FORMAT (STRICT JSON):
+{
+  "audit_report": {
+    "hook_score": "1-10",
+    "retention_leak": "Specific line/time...",
+    "strategic_swap": {
+      "before": "Original line...",
+      "after": "Viral-engineered line...",
+      "logic": "Why it works"
+    }
+  },
+  "transcreation": {
+    "x_thread": "5-post thread content...",
+    "instagram": "Caption content...",
+    "facebook": "Story content...",
+    "youtube_pro": "Full Pro Script with B-roll/timestamps..."
+  }
+}
+"""
 
-REWRITE_CONCISE_PROMPT = """You are an expert YouTube scriptwriter. Rewrite the user's script into a SHORT, punchy, hook-first version using patterns from the provided Top Script references.
+PLATFORM_REWRITE_SYSTEM_PROMPT = """You are a master of {platform} content strategy.
+Rewrite the provided script/content using the following context:
+1. Strategic Suggestions: {strategic_context}
+2. Reference Patterns: {context_str}
 
-Rules:
-- Keep the user's core message intact
-- Open with a strong curiosity gap or bold statement hook
-- Use short punchy sentences. High energy throughout.
-- Strong CTA at the end
-- Output ONLY the rewritten script — no explanations, no metadata, no headings."""
+Platform Rules:
+- X: 5-post thread, insight-dense, contra-indicator hooks.
+- Instagram: Save-worthy, curiosity-driven.
+- Facebook: Relatable, community-driven emotional story.
+- YouTube: High-retention, B-roll cues, emotion tags.
 
-REWRITE_FULL_PROMPT = """You are an expert YouTube scriptwriter. Rewrite the user's script into a COMPLETE, expanded version using structural and stylistic patterns from the provided Top Script references.
+Output ONLY the rewritten content for {platform}."""
 
-Rules:
-- Preserve the user's core message and topic
-- Optimize for: hook strength, pacing, retention loops, and CTA placement
-- Use the narrative structure from the reference scripts
-- Output ONLY the rewritten script — no explanations, no metadata, no headings."""
+# --- LEGACY PROMPTS (Kept for backward compat) ---
+SUGGESTION_SYSTEM_PROMPT = """You are an expert YouTube script strategist and content coach. Output actionable suggestions in Markdown."""
+REWRITE_CONCISE_PROMPT = """You are an expert YouTube scriptwriter. Rewrite into a SHORT version."""
+REWRITE_FULL_PROMPT = """You are an expert YouTube scriptwriter. Rewrite into a COMPLETE version."""
 
 
 # ── Embedding (kept here for backward compat — use embedding_service for new code) ───
@@ -235,3 +256,70 @@ class OllamaService:
         from services.analyze_service import build_context_string
         ctx = build_context_string(similar_scripts)
         return await generate_rewrite(query, ctx, rewrite_mode="full")
+
+    async def generate_viral_analysis(self, user_script: str, context_str: str) -> dict:
+        """Phase 8: Strategic Viral Suggestions (Psychological Audit + Omni-Channel)."""
+        prompt = (
+            f"Reference Scripts for Patterns:\n\n{context_str}\n\n"
+            f"--- User Script to Audit ---\n{user_script}"
+        )
+
+        async with _llm_semaphore:
+            async with httpx.AsyncClient(timeout=300.0) as client:
+                response = await client.post(
+                    f"{settings.ollama_base_url}/api/chat",
+                    json={
+                        "model":    settings.ollama_llm_model,
+                        "messages": [
+                            {"role": "system", "content": VIRAL_ENGINE_SYSTEM_PROMPT},
+                            {"role": "user",   "content": prompt},
+                        ],
+                        "format":   "json",  # Force JSON mode
+                        "stream":   False,
+                        "options": {
+                            "temperature": 0.5,  # lower temp for strict structure
+                            "num_ctx":     settings.ollama_num_ctx,
+                            "num_predict": 4096,
+                        },
+                    },
+                )
+                response.raise_for_status()
+                data = json.loads(response.json()["message"]["content"])
+                
+                # Normalize transcreation parts to strings (join if they are lists)
+                if "transcreation" in data:
+                    for k, v in data["transcreation"].items():
+                        if isinstance(v, list):
+                            data["transcreation"][k] = "\n\n".join(v)
+                return data
+
+    async def generate_platform_rewrite(
+        self, script: str, platform: str, strategic_context: dict, context_str: str
+    ) -> str:
+        """Phase 8: Platform-targeted rewrite using audit context."""
+        sys_prompt = PLATFORM_REWRITE_SYSTEM_PROMPT.format(
+            platform=platform,
+            strategic_context=json.dumps(strategic_context),
+            context_str=context_str
+        )
+        
+        async with _llm_semaphore:
+            async with httpx.AsyncClient(timeout=300.0) as client:
+                response = await client.post(
+                    f"{settings.ollama_base_url}/api/chat",
+                    json={
+                        "model":    settings.ollama_llm_model,
+                        "messages": [
+                            {"role": "system", "content": sys_prompt},
+                            {"role": "user",   "content": f"Script to rewrite for {platform}:\n\n{script}"},
+                        ],
+                        "stream":   False,
+                        "options": {
+                            "temperature": 0.7,
+                            "num_ctx":     settings.ollama_num_ctx,
+                            "num_predict": 4096,
+                        },
+                    },
+                )
+                response.raise_for_status()
+                return response.json()["message"]["content"]

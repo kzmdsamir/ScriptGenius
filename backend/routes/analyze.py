@@ -9,7 +9,10 @@ import json
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from models.schemas import AnalyzeRequest, AnalyzeResponse, SimilarScript, RewriteRequest
+from models.schemas import (
+    AnalyzeRequest, AnalyzeResponse, SimilarScript, RewriteRequest,
+    PlatformRewriteRequest, PlatformRewriteResponse
+)
 from services.supabase_service import SupabaseService
 from services import analyze_service
 from services import ollama_service as llm
@@ -81,21 +84,65 @@ async def analyze_script(body: AnalyzeRequest, request: Request):
         for s in ranked_all
     ]
 
-    # Generate AI suggestions using Top Scripts context
-    suggestions = ""
+    # Phase 8: Strategic Viral Analysis
+    viral_analysis = None
     if body.include_suggestions:
         try:
-            ctx_str     = analyze_service.build_context_string(context_scripts)
+            ctx_str = analyze_service.build_context_string(context_scripts)
+            # Generate both legacy suggestions AND the new viral audit if script qualifies?
+            # For now, let's keep suggestions for backward compat and add viral_analysis.
             suggestions = await llm.generate_suggestions(user_script, ctx_str)
+            
+            # The user requested specific "Strategic Suggestions" output
+            viral_analysis = await llm.OllamaService().generate_viral_analysis(user_script, ctx_str)
         except Exception as e:
-            suggestions = f"Suggestion generation failed: {str(e)}"
+            suggestions = f"Analysis failed: {str(e)}"
 
     return AnalyzeResponse(
         analysis_id=str(uuid.uuid4()),
         suggestions=suggestions,
         similar_scripts=similar_scripts_response,
         top_scripts_used=top_scripts_used,
+        viral_analysis=viral_analysis
     )
+
+
+# ── POST /api/v1/analyze/rewrite/platform ─────────────────────────────────────
+
+@router.post("/rewrite/platform", response_model=PlatformRewriteResponse)
+@limiter.limit("10/minute")
+async def rewrite_platform(body: PlatformRewriteRequest, request: Request):
+    """
+    Rewrite content for a specific platform (X, IG, FB, YT) using viral context.
+    """
+    user_script = body.script_content
+    if not user_script and body.script_id:
+        script = db.get_script_by_id(body.script_id)
+        if not script:
+            raise HTTPException(status_code=404, detail="Script not found")
+        user_script = script.get("content", "")
+
+    if not user_script:
+        raise HTTPException(status_code=400, detail="Script content missing")
+
+    # Get RAG context for patterns
+    try:
+        embedding = await generate_embedding(user_script)
+        context_scripts, _ = analyze_service.get_rag_context(embedding)
+        ctx_str = analyze_service.build_context_string(context_scripts)
+    except Exception:
+        ctx_str = "" # Fallback to no context
+
+    try:
+        rewritten = await llm.OllamaService().generate_platform_rewrite(
+            user_script,
+            body.platform,
+            body.strategic_context or {},
+            ctx_str
+        )
+        return PlatformRewriteResponse(platform=body.platform, content=rewritten)
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"Platform rewrite failed: {str(e)}")
 
 
 # ── POST /api/v1/analyze/rewrite ──────────────────────────────────────────────

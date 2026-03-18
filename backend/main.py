@@ -36,6 +36,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+@app.on_event("startup")
+async def startup_event():
+    """Run maintenance tasks on startup."""
+    from services.ingestion_job_service import fail_stale_jobs
+    count = fail_stale_jobs()
+    if count > 0:
+        print(f"Startup: Cleaned up {count} stale ingestion jobs.")
+
 # ── Routers (Versioned) ────────────────────────────────────────────────────────
 # Apply API Key dependency to all v1 routes
 v1_dependencies = [Depends(get_api_key)]

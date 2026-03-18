@@ -110,3 +110,18 @@ def delete_job(job_id: str) -> bool:
     with get_cursor() as cur:
         cur.execute("DELETE FROM ingestion_jobs WHERE id = %s", (job_id,))
         return cur.rowcount > 0
+
+
+def fail_stale_jobs() -> int:
+    """Mark all queued/processing jobs as failed (call on startup)."""
+    with get_cursor() as cur:
+        cur.execute(
+            """
+            UPDATE ingestion_jobs
+            SET status = 'failed',
+                error_msg = 'Aborted: System restart or shutdown while processing',
+                updated_at = NOW()
+            WHERE status IN ('queued', 'processing')
+            """
+        )
+        return cur.rowcount

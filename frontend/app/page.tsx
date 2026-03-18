@@ -62,6 +62,8 @@ export default function Dashboard() {
   const [similarScripts, setSimilarScripts] = useState<any[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [activeTab, setActiveTab] = useState<"analysis" | "rewrite">("analysis");
+  const [viralAnalysis, setViralAnalysis] = useState<any>(null);
+  const [activeTransTab, setActiveTransTab] = useState<string>("youtube_pro");
 
   // Rewrite State
   const [rewriteMode, setRewriteMode] = useState<"concise" | "full">("concise");
@@ -143,17 +145,19 @@ export default function Dashboard() {
     };
   }, []);
 
-  // Manual Selection - Clear suggestions if not loaded
+  // Manual Selection - Clear suggestions and viral analysis if not loaded
   useEffect(() => {
     if (selectedScript) {
       setSuggestions("");
       setSimilarScripts([]);
+      setViralAnalysis(null);
     }
   }, [selectedScript?.id]);
 
   const fetchIntelligence = async (scriptId: string) => {
     setIsAnalyzing(true);
     setSuggestions("");
+    setViralAnalysis(null);
     try {
       const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/v1/analyze`, {
         method: 'POST',
@@ -172,11 +176,48 @@ export default function Dashboard() {
       const data = await response.json();
       setSuggestions(data.suggestions || "No specific suggestions for this script yet.");
       setSimilarScripts(data.similar_scripts || []);
+      if (data.viral_analysis) {
+        setViralAnalysis(data.viral_analysis);
+      }
     } catch (error) {
       console.error("Intelligence fetch error:", error);
       setSuggestions("Failed to load AI suggestions. Verify backend connection.");
     } finally {
       setIsAnalyzing(false);
+    }
+  };
+
+  const handlePlatformRewrite = async (platform: string) => {
+    if (!selectedScript || !viralAnalysis) return;
+    
+    setIsRewriting(true);
+    setRewrittenContent("");
+    setRewriteStatus(`Optimizing for ${platform.toUpperCase()}...`);
+    setActiveTab("rewrite");
+
+    try {
+      const resp = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/v1/analyze/rewrite/platform`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-API-Key': process.env.NEXT_PUBLIC_API_KEY || ''
+        },
+        body: JSON.stringify({
+          script_id: selectedScript.id,
+          platform: platform,
+          strategic_context: viralAnalysis.audit_report
+        })
+      });
+
+      if (!resp.ok) throw new Error("Platform rewrite failed");
+      const data = await resp.json();
+      setRewrittenContent(data.content);
+      setRewriteStatus("REWRITE COMPLETE");
+    } catch (error) {
+      console.error("Platform rewrite error:", error);
+      setRewriteStatus("Rewrite Error");
+    } finally {
+      setIsRewriting(false);
     }
   };
 
@@ -680,92 +721,206 @@ export default function Dashboard() {
             )}>
               {activeTab === "analysis" ? (
                 /* Intelligence View */
-                <div className="space-y-6">
-                  {/* Suggestions Section */}
-                  <div className="space-y-4">
-                    <div className="flex items-center justify-between">
-                      <h2 className="text-xs font-bold uppercase tracking-widest text-muted-foreground">AI Intelligence</h2>
-                      {isAnalyzing && <Loader2 className="h-3 w-3 animate-spin text-accent" />}
-                    </div>
-                    
-                    {/* Intelligence Card */}
-                    <div className="glass-card p-6 rounded-3xl relative overflow-hidden group border-white/10">
-                      <div className="flex items-center justify-between mb-4">
-                        <div className="flex items-center gap-2">
-                          <div className="p-2 rounded-xl bg-accent/10 border border-accent/20">
-                            <Sparkles className="h-4 w-4 text-accent" />
+                <div className="space-y-8">
+                  {/* Phase 8: Strategic Suggestions (Insight Cards) */}
+                  {viralAnalysis?.audit_report && (
+                    <div className="space-y-4">
+                      <div className="flex items-center justify-between">
+                        <h2 className="text-[10px] font-black uppercase tracking-[0.2em] text-accent/60">Psychological Audit</h2>
+                        <Badge variant="outline" className="text-[10px] border-accent/30 text-accent font-bold">
+                          HOOK SCORE: {viralAnalysis?.audit_report?.hook_score || "N/A"}/10
+                        </Badge>
+                      </div>
+
+                      <div className="grid gap-4">
+                        {/* Retention Leak Card */}
+                        <div className="p-4 rounded-2xl bg-red-500/5 border border-red-500/10 space-y-2">
+                          <div className="flex items-center gap-2 text-red-400 font-bold text-xs uppercase tracking-tight">
+                            <AlertCircle className="h-3.5 w-3.5" /> Retention Leak
                           </div>
-                          <span className="text-sm font-bold text-accent italic">Strategic Suggestions</span>
+                          <p className="text-[11px] text-red-100/70 leading-relaxed italic">
+                            "{viralAnalysis?.audit_report?.retention_leak || "Searching for leaks..."}"
+                          </p>
                         </div>
-                        {isFocusMode && <Badge variant="outline" className="text-[10px] border-accent/30 text-accent">Deep Analysis Mode</Badge>}
+
+                        {/* Strategic Swap Card */}
+                        <div className="p-5 rounded-3xl bg-emerald-500/5 border border-emerald-500/10 space-y-4 shadow-xl shadow-emerald-500/5">
+                          <div className="flex items-center gap-2 text-emerald-400 font-bold text-xs uppercase tracking-tight">
+                            <Zap className="h-3.5 w-3.5" /> Strategic Swap
+                          </div>
+                          <div className="space-y-3">
+                            <div className="text-[11px] opacity-40 line-through">
+                              {viralAnalysis?.audit_report?.strategic_swap?.before || "..."}
+                            </div>
+                            <div className="text-[13px] font-medium text-emerald-50/90 leading-snug">
+                              {viralAnalysis?.audit_report?.strategic_swap?.after || "Engineering solution..."}
+                            </div>
+                            <div className="pt-2 border-t border-emerald-500/10 text-[10px] text-emerald-400/60 font-mono italic">
+                              REASON: {viralAnalysis?.audit_report?.strategic_swap?.logic || "Optimizing psychological trigger"}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Phase 8: Omni-Channel Transcreation (Tabs) */}
+                  {viralAnalysis?.transcreation && (
+                    <div className="space-y-4 pt-4 border-t border-white/5">
+                       <h2 className="text-[10px] font-black uppercase tracking-[0.2em] text-accent/60">Omni-Channel Distribution</h2>
+                       <div className="flex p-1 rounded-2xl bg-white/5 border border-white/5 overflow-x-auto no-scrollbar">
+                          {[
+                            { id: "youtube_pro", label: "YouTube Pro", icon: Youtube },
+                            { id: "x_thread", label: "X Thread", icon: Share2 },
+                            { id: "instagram", label: "Instagram", icon: Sparkles },
+                            { id: "facebook", label: "Facebook", icon: Bookmark },
+                          ].map((tab) => (
+                            <button
+                              key={tab.id}
+                              onClick={() => setActiveTransTab(tab.id)}
+                              className={cn(
+                                "flex-shrink-0 flex items-center gap-2 px-4 py-2 text-[10px] font-bold rounded-xl transition-all",
+                                activeTransTab === tab.id ? "bg-accent text-accent-foreground shadow-lg" : "text-muted-foreground hover:text-foreground hover:bg-white/5"
+                              )}
+                            >
+                              <tab.icon className="h-3 w-3" />
+                              {tab.label}
+                            </button>
+                          ))}
+                       </div>
+
+                       <div className="glass-card p-6 rounded-3xl min-h-[200px] relative group border-white/10">
+                          <div className="prose prose-invert prose-sm max-w-none text-[12px] leading-relaxed mb-6">
+                            <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                              {(() => {
+                                const content = viralAnalysis?.transcreation?.[activeTransTab];
+                                if (Array.isArray(content)) return content.join('\n\n');
+                                if (typeof content === 'string') return content;
+                                return "Generating content...";
+                              })()}
+                            </ReactMarkdown>
+                          </div>
+                          <div className="flex gap-2">
+                             <Button 
+                              variant="ghost" 
+                              size="sm" 
+                              className="w-full bg-white/5 hover:bg-white/10 rounded-xl gap-2 text-[10px] font-bold"
+                              onClick={() => {
+                                const platform = activeTransTab?.split('_')[0];
+                                if (platform) handlePlatformRewrite(platform);
+                              }}
+                              disabled={!viralAnalysis?.transcreation?.[activeTransTab]}
+                            >
+                              <Zap className="h-3.5 w-3.5 text-accent" />
+                              Rewrite for {(activeTransTab || "").replace('_', ' ').toUpperCase()}
+                            </Button>
+                            <Button 
+                              variant="ghost" 
+                              size="sm" 
+                              className="w-12 bg-white/5 hover:bg-white/10 rounded-xl"
+                              onClick={() => {
+                                const content = viralAnalysis?.transcreation?.[activeTransTab];
+                                if (content) navigator.clipboard.writeText(content);
+                              }}
+                              disabled={!viralAnalysis?.transcreation?.[activeTransTab]}
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                       </div>
+                    </div>
+                  )}
+
+                  {/* Suggestions Section (LEGACY) */}
+                  {!viralAnalysis && (
+                    <div className="space-y-4">
+                      <div className="flex items-center justify-between">
+                        <h2 className="text-xs font-bold uppercase tracking-widest text-muted-foreground">AI Intelligence</h2>
+                        {isAnalyzing && <Loader2 className="h-3 w-3 animate-spin text-accent" />}
                       </div>
                       
-                      {isAnalyzing ? (
-                        <div className="space-y-3 animate-pulse">
-                          <div className="h-4 bg-white/5 rounded w-full" />
-                          <div className="h-4 bg-white/5 rounded w-5/6" />
-                          <div className="h-4 bg-white/5 rounded w-4/6" />
-                        </div>
-                      ) : (
-                        <div className={cn(
-                          "leading-relaxed text-foreground/80 mb-6 prose prose-invert prose-sm max-w-none",
-                          isFocusMode ? "text-base" : "text-[12px]"
-                        )}>
-                          {suggestions ? (
-                            <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                              {suggestions}
-                            </ReactMarkdown>
-                          ) : (
-                            "Select a script to view AI insights."
-                          )}
-                        </div>
-                      )}
-                      
-                      <Button 
-                        variant="ghost" 
-                        size={isFocusMode ? "default" : "sm"} 
-                        className="w-full justify-between bg-white/5 hover:bg-white/10 rounded-2xl group/btn"
-                        disabled={!selectedScript || isAnalyzing}
-                        onClick={() => fetchIntelligence(selectedScript!.id)}
-                      >
-                        Run Comprehensive Audit
-                        <ChevronRight className="h-4 w-4 group-hover/btn:translate-x-1 transition-transform" />
-                      </Button>
-                    </div>
-
-                    {/* Similarity Section */}
-                    <div className="space-y-3 pt-6 border-t border-white/5">
-                      <h3 className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground">Reference Database (RAG)</h3>
-                      <div className={cn(
-                        "grid gap-3",
-                        isFocusMode ? "grid-cols-2" : "grid-cols-1"
-                      )}>
-                        {similarScripts.length > 0 ? similarScripts.map((s) => (
-                          <div 
-                            key={s.id} 
-                            className="flex items-center gap-4 p-3 rounded-2xl border border-white/5 bg-white/5 hover:bg-white/10 transition-all cursor-pointer group hover:scale-[1.02]"
-                            onClick={() => {
-                              const script = scripts.find(sc => sc.id === s.id);
-                              if (script) setSelectedScript(script);
-                            }}
-                          >
-                            <div className="h-12 w-12 rounded-xl bg-accent/10 border border-accent/20 flex items-center justify-center shrink-0">
-                              <TrendingUp className="h-5 w-5 text-accent" />
+                      {/* Intelligence Card */}
+                      <div className="glass-card p-6 rounded-3xl relative overflow-hidden group border-white/10">
+                        <div className="flex items-center justify-between mb-4">
+                          <div className="flex items-center gap-2">
+                            <div className="p-2 rounded-xl bg-accent/10 border border-accent/20">
+                              <Sparkles className="h-4 w-4 text-accent" />
                             </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="text-[12px] font-bold truncate group-hover:text-accent transition-colors">{s.title}</div>
-                              <div className="flex items-center gap-2 text-[10px] text-muted-foreground">
-                                <Badge variant="outline" className="text-[8px] h-4">{(s.similarity * 100).toFixed(1)}%</Badge>
-                                <span>{s.category}</span>
-                              </div>
-                            </div>
+                            <span className="text-sm font-bold text-accent italic">Strategic Suggestions</span>
                           </div>
-                        )) : (
-                          <div className="text-center py-8 text-[10px] text-muted-foreground italic border border-dashed border-white/5 rounded-2xl bg-white/2">
-                            Run audit to find similar high-performance scripts
+                          {isFocusMode && <Badge variant="outline" className="text-[10px] border-accent/30 text-accent">Deep Analysis Mode</Badge>}
+                        </div>
+                        
+                        {isAnalyzing ? (
+                          <div className="space-y-3 animate-pulse">
+                            <div className="h-4 bg-white/5 rounded w-full" />
+                            <div className="h-4 bg-white/5 rounded w-5/6" />
+                            <div className="h-4 bg-white/5 rounded w-4/6" />
+                          </div>
+                        ) : (
+                          <div className={cn(
+                            "leading-relaxed text-foreground/80 mb-6 prose prose-invert prose-sm max-w-none",
+                            isFocusMode ? "text-base" : "text-[12px]"
+                          )}>
+                            {suggestions ? (
+                              <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                                {suggestions}
+                              </ReactMarkdown>
+                            ) : (
+                              "Select a script to view AI insights."
+                            )}
                           </div>
                         )}
                       </div>
+                    </div>
+                  )}
+
+                  {/* Run Audit Button */}
+                  {(!viralAnalysis || isAnalyzing) && (
+                    <Button 
+                      variant="ghost" 
+                      size={isFocusMode ? "default" : "sm"} 
+                      className="w-full justify-between bg-white/5 hover:bg-white/10 rounded-2xl group/btn"
+                      disabled={!selectedScript || isAnalyzing}
+                      onClick={() => fetchIntelligence(selectedScript!.id)}
+                    >
+                      Run Synthetic Audit
+                      <ChevronRight className="h-4 w-4 group-hover/btn:translate-x-1 transition-transform" />
+                    </Button>
+                  )}
+
+                  {/* Similarity Section (Keep here!) */}
+                  <div className="space-y-3 pt-6 border-t border-white/5">
+                    <h3 className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground">Reference Database (RAG)</h3>
+                    <div className={cn(
+                      "grid gap-3",
+                      isFocusMode ? "grid-cols-2" : "grid-cols-1"
+                    )}>
+                      {similarScripts.length > 0 ? similarScripts.map((s) => (
+                        <div 
+                          key={s.id} 
+                          className="flex items-center gap-4 p-3 rounded-2xl border border-white/5 bg-white/5 hover:bg-white/10 transition-all cursor-pointer group hover:scale-[1.02]"
+                          onClick={() => {
+                            const script = scripts.find(sc => sc.id === s.id);
+                            if (script) setSelectedScript(script);
+                          }}
+                        >
+                          <div className="h-12 w-12 rounded-xl bg-accent/10 border border-accent/20 flex items-center justify-center shrink-0">
+                            <TrendingUp className="h-5 w-5 text-accent" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[12px] font-bold truncate group-hover:text-accent transition-colors">{s.title}</div>
+                            <div className="flex items-center gap-2 text-[10px] text-muted-foreground">
+                              <Badge variant="outline" className="text-[8px] h-4">{(s.similarity * 100).toFixed(1)}%</Badge>
+                              <span>{s.category}</span>
+                            </div>
+                          </div>
+                        </div>
+                      )) : (
+                        <div className="text-center py-8 text-[10px] text-muted-foreground italic border border-dashed border-white/5 rounded-2xl bg-white/2">
+                          Run audit to find similar high-performance scripts
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>

@@ -1,5 +1,5 @@
-from pydantic import BaseModel
-from typing import Optional
+from pydantic import BaseModel, Field
+from typing import Optional, List, Dict
 from datetime import datetime
 from uuid import UUID
 
@@ -76,6 +76,44 @@ class AnalyzeResponse(BaseModel):
     suggestions: str
     similar_scripts: list[SimilarScript]
     top_scripts_used: list[str] = []
+    # Phase 8: Strategic Viral Analysis
+    viral_analysis: Optional[dict] = None
+
+
+# ── Phase 8: Viral Analysis schemas ───────────────────────────────────────────
+
+class StrategicSwap(BaseModel):
+    before: str
+    after: str
+    logic: str
+
+class AuditReport(BaseModel):
+    hook_score: str
+    retention_leak: str
+    strategic_swap: StrategicSwap
+
+class Transcreation(BaseModel):
+    x_thread: str
+    instagram: str
+    facebook: str
+    youtube_pro: str
+
+class ViralAnalysisResponse(BaseModel):
+    audit_report: AuditReport
+    transcreation: Transcreation
+
+
+# ── Phase 8: Platform Rewrite schemas ─────────────────────────────────────────
+
+class PlatformRewriteRequest(BaseModel):
+    script_id: Optional[str] = None
+    script_content: Optional[str] = None
+    platform: str  # "x", "instagram", "facebook", "youtube"
+    strategic_context: Optional[dict] = None
+
+class PlatformRewriteResponse(BaseModel):
+    platform: str
+    content: str
 
 
 # ── Rewrite schemas ───────────────────────────────────────────────────────────

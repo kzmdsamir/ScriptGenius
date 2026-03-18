@@ -41,7 +41,13 @@ async def fetch_video_metadata(url: str) -> dict:
                 "description": (info.get("description") or "")[:500],
             }
 
-    return await loop.run_in_executor(None, _extract)
+    try:
+        return await asyncio.wait_for(
+            loop.run_in_executor(None, _extract),
+            timeout=settings.ingest_timeout_seconds
+        )
+    except asyncio.TimeoutError:
+        raise Exception(f"Metadata fetch timed out after {settings.ingest_timeout_seconds}s")
 
 
 # ── Caption retrieval ─────────────────────────────────────────────────────────
@@ -71,7 +77,13 @@ async def fetch_captions(url: str) -> Optional[str]:
         except Exception:
             return None
 
-    return await loop.run_in_executor(None, _fetch)
+    try:
+        return await asyncio.wait_for(
+            loop.run_in_executor(None, _fetch),
+            timeout=settings.ingest_timeout_seconds
+        )
+    except asyncio.TimeoutError:
+        return None
 
 
 def _extract_video_id(url: str) -> Optional[str]:

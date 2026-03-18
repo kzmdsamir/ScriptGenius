@@ -19,6 +19,9 @@ from core.limiter import limiter
 router = APIRouter(prefix="/youtube", tags=["youtube"])
 db = SupabaseService()
 
+# Global semaphore to limit concurrent Whisper/yt-dlp tasks
+CONCURRENCY_SEMAPHORE = asyncio.Semaphore(2)
+
 
 # ── Request / Response models ────────────────────────────────────────────────
 
@@ -45,57 +48,67 @@ class JobStatusResponse(BaseModel):
 async def _run_ingestion(job_id: str, url: str, auto_promote: bool):
     """Background task: run the full ingestion pipeline for one URL."""
 
-    # Mark as processing
-    job_svc.update_job(job_id, status="processing", progress=10)
+    async with CONCURRENCY_SEMAPHORE:
+        try:
+            # Mark as processing
+            job_svc.update_job(job_id, status="processing", progress=10)
 
-    result = await ingest_youtube_url(url)
+            result = await ingest_youtube_url(url)
 
-    if result["error_msg"] or not result["transcript"]:
-        job_svc.update_job(
-            job_id,
-            status="failed",
-            progress=0,
-            error_msg=result["error_msg"] or "No transcript produced",
-            video_meta=result["video_meta"],
-        )
-        return
+            if result["error_msg"] or not result.get("transcript"):
+                job_svc.update_job(
+                    job_id,
+                    status="failed",
+                    progress=0,
+                    error_msg=result["error_msg"] or "No transcript produced",
+                    video_meta=result.get("video_meta"),
+                )
+                return
 
-    job_svc.update_job(job_id, progress=50, video_meta=result["video_meta"])
+            job_svc.update_job(job_id, progress=50, video_meta=result["video_meta"])
 
-    # Build script record
-    meta = result["video_meta"]
-    script_data = {
-        "title": meta.get("title", "Untitled"),
-        "content": result["transcript"],
-        "hook": result["transcript"][:200] if result["transcript"] else "",
-        "category": "YouTube",
-        "performance_score": 50,
-        "views": meta.get("views", 0),
-        "engagement_rate": 0.03,
-        "source": result["source"],
-        "is_top_script": auto_promote,
-    }
+            # Build script record
+            meta = result["video_meta"]
+            script_data = {
+                "title": meta.get("title", "Untitled"),
+                "content": result["transcript"],
+                "hook": result["transcript"][:200] if result["transcript"] else "",
+                "category": "YouTube",
+                "performance_score": 50,
+                "views": meta.get("views", 0),
+                "engagement_rate": 0.03,
+                "source": result["source"],
+                "is_top_script": auto_promote,
+            }
 
-    # Save script to DB
-    script = db.create_script(script_data)
-    script_id = str(script["id"])
+            # Save script to DB
+            script = db.create_script(script_data)
+            script_id = str(script["id"])
 
-    job_svc.update_job(job_id, progress=70, script_id=script_id)
+            job_svc.update_job(job_id, progress=70, script_id=script_id)
 
-    # Generate and store embedding
-    try:
-        embedding = await generate_embedding(result["transcript"])
-        db.update_script_embedding(script_id, embedding)
-        job_svc.update_job(job_id, status="done", progress=100, script_id=script_id)
-    except Exception as e:
-        # Script saved, embedding failed — still mark as done (degraded)
-        job_svc.update_job(
-            job_id,
-            status="done",
-            progress=100,
-            script_id=script_id,
-            error_msg=f"Embedding failed: {str(e)} — script saved without embedding",
-        )
+            # Generate and store embedding
+            try:
+                embedding = await generate_embedding(result["transcript"])
+                db.update_script_embedding(script_id, embedding)
+                job_svc.update_job(job_id, status="done", progress=100, script_id=script_id)
+            except Exception as e:
+                # Script saved, embedding failed — still mark as done (degraded)
+                job_svc.update_job(
+                    job_id,
+                    status="done",
+                    progress=100,
+                    script_id=script_id,
+                    error_msg=f"Embedding failed: {str(e)} — script saved without embedding",
+                )
+        except Exception as e:
+            # Fatal error in ingestion pipeline logic
+            job_svc.update_job(
+                job_id,
+                status="failed",
+                progress=0,
+                error_msg=f"Unexpected pipeline error: {str(e)}"
+            )
 
 
 # ── Route handlers ────────────────────────────────────────────────────────────
