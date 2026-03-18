@@ -116,6 +116,39 @@ class PlatformRewriteResponse(BaseModel):
     content: str
 
 
+# ── Phase 9: Persistent Storage schemas ───────────────────────────────────────
+
+class RewriteSaveRequest(BaseModel):
+    script_id: Optional[UUID] = None
+    title: str
+    content: str
+    rewrite_mode: str  # concise | full | platform
+    platform: Optional[str] = None
+    strategic_suggestions: Optional[dict] = None  # Full viral_analysis JSON
+
+class RewrittenScriptResponse(BaseModel):
+    id: UUID
+    parent_script_id: Optional[UUID] = None
+    title: str
+    content: str
+    rewrite_mode: str
+    platform: Optional[str] = None
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+class StrategicSuggestionsResponse(BaseModel):
+    id: UUID
+    rewrite_id: UUID
+    audit_report: Optional[dict] = None
+    transcreation: Optional[dict] = None
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
 # ── Rewrite schemas ───────────────────────────────────────────────────────────
 
 class RewriteRequest(BaseModel):

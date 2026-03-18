@@ -9,7 +9,7 @@ from core.config import get_settings
 from core.auth import get_api_key
 from core.limiter import limiter
 from core.exceptions import rate_limit_handler, global_exception_handler
-from routes import scripts, analyze, youtube
+from routes import scripts, analyze, youtube, rewrites
 
 load_dotenv()
 settings = get_settings()
@@ -60,6 +60,11 @@ app.include_router(
 )
 app.include_router(
     youtube.router, 
+    prefix=f"/api/{settings.api_version}", 
+    dependencies=v1_dependencies
+)
+app.include_router(
+    rewrites.router, 
     prefix=f"/api/{settings.api_version}", 
     dependencies=v1_dependencies
 )

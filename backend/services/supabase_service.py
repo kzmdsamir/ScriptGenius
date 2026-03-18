@@ -185,3 +185,77 @@ class SupabaseService:
             d["embedding"] = _parse_embedding(d.get("embedding"))
             result.append(d)
         return result
+
+    # ── Phase 9: Rewritten Scripts & Suggestions Persistence ──────────────────
+
+    def create_rewritten_script(self, data: dict, suggestions: Optional[dict] = None) -> dict:
+        """
+        Save a rewritten script and its strategic suggestions in a single transaction.
+        """
+        with get_cursor() as cur:
+            # 1. Insert into rewritten_scripts
+            cur.execute(
+                """
+                INSERT INTO rewritten_scripts
+                    (parent_script_id, title, content, rewrite_mode, platform)
+                VALUES (%s, %s, %s, %s, %s)
+                RETURNING id, parent_script_id, title, content, rewrite_mode, platform, created_at
+                """,
+                (
+                    data.get("script_id"),
+                    data.get("title", "Untitled [Optimized]"),
+                    data.get("content"),
+                    data.get("rewrite_mode", "full"),
+                    data.get("platform"),
+                ),
+            )
+            rewrite = dict(cur.fetchone())
+
+            # 2. Insert suggestions if provided
+            if suggestions:
+                cur.execute(
+                    """
+                    INSERT INTO strategic_suggestions_history
+                        (rewrite_id, audit_report, transcreation)
+                    VALUES (%s, %s, %s)
+                    """,
+                    (
+                        rewrite["id"],
+                        json.dumps(suggestions.get("audit_report", {})),
+                        json.dumps(suggestions.get("transcreation", {})),
+                    ),
+                )
+            
+            return rewrite
+
+    def get_all_rewritten_scripts(self) -> list[dict]:
+        with get_cursor(commit=False) as cur:
+            cur.execute(
+                """
+                SELECT id, parent_script_id, title, content, rewrite_mode, platform, created_at
+                FROM rewritten_scripts
+                ORDER BY created_at DESC
+                """
+            )
+            return [dict(r) for r in cur.fetchall()]
+
+    def get_suggestions_for_rewrite(self, rewrite_id: str) -> Optional[dict]:
+        with get_cursor(commit=False) as cur:
+            cur.execute(
+                """
+                SELECT id, rewrite_id, audit_report, transcreation, created_at
+                FROM strategic_suggestions_history
+                WHERE rewrite_id = %s
+                """,
+                (rewrite_id,),
+            )
+            row = cur.fetchone()
+            if row:
+                d = dict(row)
+                # Parse JSON strings if they were returned as strings (depends on driver)
+                if isinstance(d["audit_report"], str):
+                    d["audit_report"] = json.loads(d["audit_report"])
+                if isinstance(d["transcreation"], str):
+                    d["transcreation"] = json.loads(d["transcreation"])
+                return d
+            return None
